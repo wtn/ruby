@@ -221,6 +221,20 @@ class TestUnicodeNormalize
     assert_equal "\u0041\u0F71\u0F80\u0591\u0300", str.unicode_normalize(:nfd)
   end
 
+  def test_tibetan_vowel_sign_after_mark
+    [
+      ["ཧཱུྃ", "ཧཱུྃ"],
+      ["ཨཱིྃ", "ཨཱིྃ"],
+      ["ལཱྀྃ", "ལཱྀྃ"],
+    ].each do |str, normalized|
+      %i[nfd nfc nfkd nfkc].each do |form|
+        assert_equal normalized, str.unicode_normalize(form)
+        assert_equal false, str.unicode_normalized?(form)
+        assert_equal true, normalized.unicode_normalized?(form)
+      end
+    end
+  end
+
   def test_gurung_khema
     assert_equal "\u{16121 16121 16121 16121 16121 1611E}", "\u{1611E 16121 16121 16121 16121 16121}".unicode_normalize
   end
