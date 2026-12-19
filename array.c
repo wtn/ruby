@@ -3648,6 +3648,344 @@ sort_2(const void *ap, const void *bp, void *dummy)
 }
 
 /*
+ * Pattern-defeating quicksort (pdqsort) for plain same-encoding Strings,
+ * adapted from Orson Peters' pdqsort (https://github.com/orlp/pdqsort,
+ * zlib license; see LEGAL). Modified for C and struct rb_sort_str_item.
+ */
+enum {
+    SORT_STR_INSERTION_THRESHOLD = 24,
+    SORT_STR_NINTHER_THRESHOLD = 128,
+    SORT_STR_PARTIAL_INSERTION_LIMIT = 8
+};
+
+static inline bool
+sort_str_less(const struct rb_sort_str_item *a, const struct rb_sort_str_item *b)
+{
+    size_t la = a->len, lb = b->len;
+    if (a->ptr == b->ptr) return la < lb;
+    size_t m = la < lb ? la : lb;
+    if (m > 0) {
+        unsigned char ca = (unsigned char)a->ptr[0];
+        unsigned char cb = (unsigned char)b->ptr[0];
+        if (ca != cb) return ca < cb;
+        if (m > 1) {
+            int r = memcmp(a->ptr + 1, b->ptr + 1, m - 1);
+            if (r != 0) return r < 0;
+        }
+    }
+    return la < lb;
+}
+
+static inline void
+sort_str_swap(struct rb_sort_str_item *a, size_t i, size_t j)
+{
+    struct rb_sort_str_item tmp = a[i];
+    a[i] = a[j];
+    a[j] = tmp;
+}
+
+static inline void
+sort_str_sort2(struct rb_sort_str_item *a, size_t i, size_t j)
+{
+    if (sort_str_less(&a[j], &a[i])) sort_str_swap(a, i, j);
+}
+
+static inline void
+sort_str_sort3(struct rb_sort_str_item *a, size_t i, size_t j, size_t k)
+{
+    sort_str_sort2(a, i, j);
+    sort_str_sort2(a, j, k);
+    sort_str_sort2(a, i, j);
+}
+
+static void
+sort_str_insertionsort(struct rb_sort_str_item *a, size_t n)
+{
+    for (size_t i = 1; i < n; i++) {
+        struct rb_sort_str_item key = a[i];
+        size_t j = i;
+        while (j > 0 && sort_str_less(&key, &a[j - 1])) {
+            a[j] = a[j - 1];
+            j--;
+        }
+        a[j] = key;
+    }
+}
+
+static bool
+sort_str_partial_insertionsort(struct rb_sort_str_item *a, size_t n)
+{
+    size_t limit = 0;
+    for (size_t i = 1; i < n; i++) {
+        if (sort_str_less(&a[i], &a[i - 1])) {
+            struct rb_sort_str_item key = a[i];
+            size_t j = i;
+            do {
+                a[j] = a[j - 1];
+                j--;
+            } while (j > 0 && sort_str_less(&key, &a[j - 1]));
+            a[j] = key;
+            limit += i - j;
+            if (limit > SORT_STR_PARTIAL_INSERTION_LIMIT) return false;
+        }
+    }
+    return true;
+}
+
+static inline void
+sort_str_heap_down(struct rb_sort_str_item *base, size_t offset, size_t last)
+{
+    size_t c;
+    struct rb_sort_str_item tmp = base[offset];
+    while ((c = (offset << 1) + 1) <= last) {
+        if (c < last && sort_str_less(&base[c], &base[c + 1])) {
+            c++;
+        }
+        if (!sort_str_less(&tmp, &base[c])) break;
+        base[offset] = base[c];
+        offset = c;
+    }
+    base[offset] = tmp;
+}
+
+static void
+sort_str_heapsort(struct rb_sort_str_item *a, size_t n)
+{
+    if (n < 2) return;
+    for (size_t offset = n >> 1; offset > 0;) {
+        sort_str_heap_down(a, --offset, n - 1);
+    }
+    for (size_t offset = n - 1; offset > 0;) {
+        sort_str_swap(a, 0, offset);
+        sort_str_heap_down(a, 0, --offset);
+    }
+}
+
+/* Partitions a[0..n-1] around pivot a[0]: [< pivot | pivot | >= pivot]. */
+static size_t
+sort_str_partition_right(struct rb_sort_str_item *a, size_t n, bool *already_partitioned)
+{
+    struct rb_sort_str_item pivot = a[0];
+    size_t first = 1;
+    size_t last = n;
+
+    while (first < last && sort_str_less(&a[first], &pivot)) first++;
+    if (first == 1) {
+        while (first < last && !sort_str_less(&a[last - 1], &pivot)) last--;
+    }
+    else {
+        while (!sort_str_less(&a[last - 1], &pivot)) last--;
+    }
+
+    *already_partitioned = (first >= last);
+
+    while (first < last) {
+        sort_str_swap(a, first, last - 1);
+        first++;
+        last--;
+        while (sort_str_less(&a[first], &pivot)) first++;
+        while (!sort_str_less(&a[last - 1], &pivot)) last--;
+    }
+
+    size_t pivot_pos = first - 1;
+    a[0] = a[pivot_pos];
+    a[pivot_pos] = pivot;
+    return pivot_pos;
+}
+
+/* Partitions a[0..n-1] around pivot a[0]: [<= pivot | > pivot]. */
+static size_t
+sort_str_partition_left(struct rb_sort_str_item *a, size_t n)
+{
+    struct rb_sort_str_item pivot = a[0];
+    size_t first = 0;
+    size_t last = n;
+
+    while (sort_str_less(&pivot, &a[last - 1])) last--;
+    if (last == n) {
+        while (first + 1 < last && !sort_str_less(&pivot, &a[first + 1])) first++;
+    }
+    else {
+        while (!sort_str_less(&pivot, &a[first + 1])) first++;
+    }
+    first++;
+
+    while (first < last) {
+        sort_str_swap(a, first, last - 1);
+        last--;
+        while (sort_str_less(&pivot, &a[last - 1])) last--;
+        while (!sort_str_less(&pivot, &a[first + 1])) first++;
+        first++;
+    }
+
+    size_t pivot_pos = last - 1;
+    a[0] = a[pivot_pos];
+    a[pivot_pos] = pivot;
+    return pivot_pos;
+}
+
+static void
+sort_str_pdqsort_loop(struct rb_sort_str_item *a, size_t n, size_t bad_allowed, bool leftmost)
+{
+    for (;;) {
+        if (n <= SORT_STR_INSERTION_THRESHOLD) {
+            if (n > 1) sort_str_insertionsort(a, n);
+            return;
+        }
+
+        size_t s2 = n >> 1;
+        if (n > SORT_STR_NINTHER_THRESHOLD) {
+            sort_str_sort3(a, 0, s2, n - 1);
+            sort_str_sort3(a, 1, s2 - 1, n - 2);
+            sort_str_sort3(a, 2, s2 + 1, n - 3);
+            sort_str_sort3(a, s2 - 1, s2, s2 + 1);
+            sort_str_swap(a, 0, s2);
+        }
+        else {
+            sort_str_sort3(a, s2, 0, n - 1);
+        }
+
+        if (!leftmost && !sort_str_less(&a[-1], &a[0])) {
+            size_t pivot_pos = sort_str_partition_left(a, n);
+            a += pivot_pos + 1;
+            n -= pivot_pos + 1;
+            continue;
+        }
+
+        bool already_partitioned = false;
+        size_t pivot_pos = sort_str_partition_right(a, n, &already_partitioned);
+
+        size_t l_size = pivot_pos;
+        size_t r_size = n - (pivot_pos + 1);
+        bool highly_unbalanced = (l_size < (n >> 3)) || (r_size < (n >> 3));
+
+        if (highly_unbalanced) {
+            if (bad_allowed == 0) {
+                sort_str_heapsort(a, n);
+                return;
+            }
+            bad_allowed--;
+
+            if (l_size >= SORT_STR_INSERTION_THRESHOLD) {
+                sort_str_swap(a, 0, l_size >> 2);
+                sort_str_swap(a, l_size - 1, l_size - (l_size >> 2));
+                if (l_size > SORT_STR_NINTHER_THRESHOLD) {
+                    sort_str_swap(a, 1, (l_size >> 2) + 1);
+                    sort_str_swap(a, 2, (l_size >> 2) + 2);
+                    sort_str_swap(a, l_size - 2, l_size - (l_size >> 2) - 1);
+                    sort_str_swap(a, l_size - 3, l_size - (l_size >> 2) - 2);
+                }
+            }
+            if (r_size >= SORT_STR_INSERTION_THRESHOLD) {
+                struct rb_sort_str_item *r = a + pivot_pos + 1;
+                sort_str_swap(r, 0, r_size >> 2);
+                sort_str_swap(r, r_size - 1, r_size - (r_size >> 2));
+                if (r_size > SORT_STR_NINTHER_THRESHOLD) {
+                    sort_str_swap(r, 1, (r_size >> 2) + 1);
+                    sort_str_swap(r, 2, (r_size >> 2) + 2);
+                    sort_str_swap(r, r_size - 2, r_size - (r_size >> 2) - 1);
+                    sort_str_swap(r, r_size - 3, r_size - (r_size >> 2) - 2);
+                }
+            }
+        }
+        else if (already_partitioned &&
+                 sort_str_partial_insertionsort(a, l_size) &&
+                 sort_str_partial_insertionsort(a + pivot_pos + 1, r_size)) {
+            return;
+        }
+
+        if (l_size < r_size) {
+            sort_str_pdqsort_loop(a, l_size, bad_allowed, leftmost);
+            a += pivot_pos + 1;
+            n = r_size;
+            leftmost = false;
+        }
+        else {
+            sort_str_pdqsort_loop(a + pivot_pos + 1, r_size, bad_allowed, false);
+            n = l_size;
+        }
+    }
+}
+
+static void
+sort_str_items_unsorted(struct rb_sort_str_item *items, size_t n)
+{
+    size_t bad_allowed = CHAR_BIT * sizeof(n) - nlz_intptr(n) - 1;
+    sort_str_pdqsort_loop(items, n, bad_allowed, true);
+}
+
+void
+rb_sort_str_items(struct rb_sort_str_item *items, size_t n)
+{
+    if (n < 2) return;
+    bool sorted = true;
+    for (size_t i = 1; i < n; i++) {
+        if (sort_str_less(&items[i], &items[i - 1])) {
+            sorted = false;
+            break;
+        }
+    }
+    if (sorted) return;
+    sort_str_items_unsorted(items, n);
+}
+
+static inline struct rb_sort_str_item
+sort_str_make_item(VALUE str, VALUE val)
+{
+    struct rb_sort_str_item item;
+    item.ptr = RSTRING_PTR(str);
+    item.len = (size_t)RSTRING_LEN(str);
+    item.val = val;
+    return item;
+}
+
+NOINLINE(static bool rb_ary_sort_str(VALUE ary));
+static bool
+rb_ary_sort_str(VALUE ary)
+{
+    rb_len_t len = RARRAY_LEN(ary);
+    const VALUE *cptr = RARRAY_CONST_PTR(ary);
+    int enc0 = ENCODING_GET(cptr[0]);
+    bool sorted = true;
+    struct rb_sort_str_item prev = sort_str_make_item(cptr[0], cptr[0]);
+    for (rb_len_t i = 1; i < len; i++) {
+        VALUE v = cptr[i];
+        if (!STRING_P(v) || ENCODING_GET(v) != enc0) {
+            return false;
+        }
+        if (sorted) {
+            struct rb_sort_str_item cur = sort_str_make_item(v, v);
+            if (sort_str_less(&cur, &prev)) {
+                sorted = false;
+            }
+            else {
+                prev = cur;
+            }
+        }
+    }
+    if (sorted) return true;
+
+    struct rb_sort_str_item sbuf[RB_SORT_STR_STACK_N];
+    VALUE vbuf = 0;
+    struct rb_sort_str_item *items = sbuf;
+    if (len > RB_SORT_STR_STACK_N) {
+        items = ALLOCV_N(struct rb_sort_str_item, vbuf, len);
+    }
+    RARRAY_PTR_USE(ary, ptr, {
+        for (rb_len_t i = 0; i < len; i++) {
+            VALUE v = ptr[i];
+            items[i] = sort_str_make_item(v, v);
+        }
+        sort_str_items_unsorted(items, (size_t)len);
+        for (rb_len_t i = 0; i < len; i++) {
+            ptr[i] = items[i].val;
+        }
+    }); /* WB: no new reference */
+    if (vbuf) ALLOCV_END(vbuf);
+    return true;
+}
+
+/*
  *  call-seq:
  *    sort! -> self
  *    sort! {|a, b| ... } -> self
@@ -3663,6 +4001,12 @@ rb_ary_sort_bang(VALUE ary)
     rb_ary_modify(ary);
     RUBY_ASSERT(!ARY_SHARED_P(ary));
     if (RARRAY_LEN(ary) > 1) {
+        if (!rb_block_given_p()) {
+            VALUE first = RARRAY_AREF(ary, 0);
+            if (STRING_P(first) && CMP_OPTIMIZABLE(STRING) && rb_ary_sort_str(ary)) {
+                return ary;
+            }
+        }
         VALUE tmp = ary_make_substitution(ary); /* only ary refers tmp */
         struct ary_sort_data data;
         rb_len_t len = RARRAY_LEN(ary);

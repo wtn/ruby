@@ -490,6 +490,35 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([[3, 2], [2, 1], [2, 4], [1, 0], [1, 3]], @obj.each_with_index.sort_by(&cond))
   end
 
+  def test_sort_by_string
+    rows = [[1, "b"], [2, ""], [3, "a\0b"], [4, "a\0a"], [5, "a"], [6, "ab"]]
+    assert_equal([2, 5, 4, 3, 6, 1], rows.sort_by(&:last).map(&:first))
+
+    rng = Random.new(3)
+    big = Array.new(300) { |i| [i, "k-%04d-%03d" % [rng.rand(1000), i]] }
+    assert_equal(big.sort { |a, b| a[1] <=> b[1] }, big.sort_by(&:last))
+    assert_equal((0...300).to_a, Array.new(300) { |i| [i, "same"] }.sort_by(&:last).map(&:first).sort)
+
+    mixed_enc = [[:utf8, "\xC3\xA9".dup.force_encoding("UTF-8")], [:bin, "\xC3\xA9".b]]
+    assert_equal(mixed_enc.sort { |a, b| a[1] <=> b[1] }, mixed_enc.sort_by(&:last))
+
+    sub = Class.new(String) { def <=>(other) = other.bytesize <=> bytesize }
+    assert_equal([2, 3, 1], [[1, sub.new("a")], [2, sub.new("ccc")], [3, sub.new("bb")]].sort_by(&:last).map(&:first))
+
+    assert_separately([], <<~'RUBY')
+      rows = [[1, "a"], [2, "ccc"], [3, "bb"]]
+      redefined = false
+      res = rows.sort_by do |_, s|
+        unless redefined
+          redefined = true
+          String.prepend(Module.new { def <=>(other) = other.bytesize <=> bytesize })
+        end
+        s
+      end
+      assert_equal([2, 3, 1], res.map(&:first))
+    RUBY
+  end
+
   def test_sort_by_saved_block
     blk = nil
     key = Object.new
@@ -955,6 +984,14 @@ class TestEnumerable < Test::Unit::TestCase
     assert_raise(RuntimeError) do
       c = nil
       @obj.sort_by {|x| callcc {|c2| c ||= c2 }; x }
+      c.call
+    end
+
+    assert_raise_with_message(RuntimeError, /sort_by reentered/) do
+      c = nil
+      enum = Object.new.extend(Enumerable)
+      enum.define_singleton_method(:each) {|&b| %w[b a].each(&b); callcc {|c2| c ||= c2 } }
+      enum.sort_by {|s| s }
       c.call
     end
 

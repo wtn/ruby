@@ -2042,6 +2042,52 @@ class TestArray < Test::Unit::TestCase
     assert_equal([1, 2, 3, 4], a)
   end
 
+  def test_sort_string
+    a = @cls["", "a", "a\0b", "a\0a", "ab", "b", "\x80".b.force_encoding("UTF-8"), "aa"]
+    assert_equal(a.sort { |x, y| x <=> y }, a.sort)
+
+    rng = Random.new(2)
+    big = @cls[*Array.new(300) { |i| "k-%03d-%d" % [rng.rand(50), i % 7] }]
+    assert_equal(big.sort { |x, y| x <=> y }, big.sort)
+
+    sorted = @cls[*(0...300).map { |i| "k-%04d" % i }]
+    assert_equal(sorted, sorted.sort)
+    assert_equal(sorted, sorted.reverse.sort)
+    assert_equal(@cls[*Array.new(300, "same")], @cls[*Array.new(300, "same")].sort)
+    assert_equal(sorted, (@cls[*sorted, "a"]).sort[1..])
+    low_card = @cls[*Array.new(300) { |i| "v#{i % 4}" }]
+    assert_equal(low_card.sort { |x, y| x <=> y }, low_card.sort)
+
+    emb = @cls["c", "a", "b"]
+    assert_same(emb, emb.sort!)
+    assert_equal(@cls["a", "b", "c"], emb)
+
+    orig = @cls[*Array.new(20) { |i| "s-%02d" % (20 - i) }]
+    shared = orig[1..]
+    assert_same(shared, shared.sort!)
+    assert_equal(orig[1..].sort { |x, y| x <=> y }, shared)
+    assert_equal(["s-20", "s-19"], orig[0, 2])
+
+    base = "abcdef" * 20
+    assert_equal(@cls[base.byteslice(0, 10), base.byteslice(0, 50), base, base],
+                 @cls[base, base.byteslice(0, 50), base, base.byteslice(0, 10)].sort)
+
+    mixed_enc = @cls["\xC3\xA9".dup.force_encoding("UTF-8"), "\xC3\xA9".b]
+    assert_equal(mixed_enc.sort { |x, y| x <=> y }, mixed_enc.sort)
+
+    sub = Class.new(String) { def <=>(other) = other.bytesize <=> bytesize }
+    assert_equal(["ccc", "bb", "a"], @cls[sub.new("a"), sub.new("ccc"), sub.new("bb")].sort)
+
+    s1 = +"a"
+    s1.define_singleton_method(:<=>) { |other| other.to_s <=> to_s }
+    assert_equal(["b", "a"], @cls[s1, +"b"].sort)
+
+    assert_separately([], <<~'RUBY')
+      String.prepend(Module.new { def <=>(other) = other.bytesize <=> bytesize })
+      assert_equal(["ccc", "bb", "a"], ["a", "ccc", "bb"].sort)
+    RUBY
+  end
+
   def test_freeze_inside_sort_bang
     array = [1, 2, 3, 4, 5]
     frozen_array = nil

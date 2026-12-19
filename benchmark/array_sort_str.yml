@@ -1,0 +1,24 @@
+prelude: |
+  rng = Random.new(42)
+  rand100        = Array.new(100)   { "%016x" % rng.rand(1 << 64) }
+  rand10000      = Array.new(10000) { "%016x" % rng.rand(1 << 64) }
+  sorted10000    = rand10000.sort
+  reversed10000  = sorted10000.reverse
+  plus1_10000    = sorted10000 + ["0"]
+  two_runs10000  = sorted10000.each_slice(2).map(&:first) + sorted10000.each_slice(2).map(&:last)
+  lowcard10000   = Array.new(10000) { "status_#{rng.rand(8)}" }
+  rows1000       = Array.new(1000)  { |i| [i, "%016x" % rng.rand(1 << 64)] }
+  rows_plus1     = rows1000.sort_by(&:last) + [[1000, "0"]]
+  rows_lowcard   = Array.new(1000)  { |i| [i, "status_#{rng.rand(8)}"] }
+
+benchmark:
+  rand100.sort: rand100.sort
+  rand10000.sort: rand10000.sort
+  sorted10000.sort: sorted10000.sort
+  reversed10000.sort: reversed10000.sort
+  plus1_10000.sort: plus1_10000.sort
+  two_runs10000.sort: two_runs10000.sort
+  lowcard10000.sort: lowcard10000.sort
+  rows1000.sort_by: rows1000.sort_by { |r| r[1] }
+  rows_plus1.sort_by: rows_plus1.sort_by { |r| r[1] }
+  rows_lowcard.sort_by: rows_lowcard.sort_by { |r| r[1] }
