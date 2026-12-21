@@ -1626,6 +1626,44 @@ rb_uniform_intro_sort_2(struct rb_uniform_sort_data* ptr_begin,
 
 #undef uless
 
+NOINLINE(static bool rb_uniform_str_sort_by(VALUE ary));
+static bool
+rb_uniform_str_sort_by(VALUE ary)
+{
+    rb_len_t pairs = RARRAY_LEN(ary) / 2;
+    const VALUE *cptr = RARRAY_CONST_PTR(ary);
+    if (!STRING_P(cptr[0])) return false;
+    int enc0 = ENCODING_GET(cptr[0]);
+    for (rb_len_t j = 1; j < pairs; j++) {
+        VALUE k = cptr[j * 2];
+        if (!STRING_P(k) || ENCODING_GET(k) != enc0) {
+            return false;
+        }
+    }
+
+    struct rb_sort_str_item sbuf[RB_SORT_STR_STACK_N];
+    VALUE vbuf = 0;
+    struct rb_sort_str_item *items = sbuf;
+    if (pairs > RB_SORT_STR_STACK_N) {
+        items = ALLOCV_N(struct rb_sort_str_item, vbuf, pairs);
+    }
+    RARRAY_PTR_USE(ary, ptr, {
+        for (rb_len_t j = 0; j < pairs; j++) {
+            VALUE k = ptr[j * 2];
+            items[j].ptr = RSTRING_PTR(k);
+            items[j].len = (size_t)RSTRING_LEN(k);
+            items[j].val = ptr[j * 2 + 1];
+        }
+        rb_sort_str_items(items, (size_t)pairs);
+        for (rb_len_t j = 0; j < pairs; j++) {
+            ptr[j] = items[j].val;
+        }
+    }); /* WB: no new reference */
+    if (vbuf) ALLOCV_END(vbuf);
+    rb_ary_resize(ary, pairs);
+    return true;
+}
+
 
 /*
  *  call-seq:
@@ -1738,6 +1776,9 @@ enum_sort_by(VALUE obj)
                                                   CMP_OPTIMIZABLE(INTEGER));
     rb_block_call(obj, id_each, 0, 0, sort_by_i, (VALUE)memo);
     ary = data->ary;
+    if (RBASIC(ary)->klass) {
+        rb_raise(rb_eRuntimeError, "sort_by reentered");
+    }
     buf = data->buf;
     rb_ary_resize(buf, data->n*2);
     if (data->n) {
@@ -1748,6 +1789,10 @@ enum_sort_by(VALUE obj)
             RARRAY_PTR_USE(ary, ptr,
                            rb_uniform_intro_sort_2((struct rb_uniform_sort_data*)ptr,
                                                    (struct rb_uniform_sort_data*)(ptr + RARRAY_LEN(ary))));
+        }
+        else if (CMP_OPTIMIZABLE(STRING) && rb_uniform_str_sort_by(ary)) {
+            RBASIC_SET_CLASS_RAW(ary, rb_cArray);
+            return ary;
         }
         else {
             RARRAY_PTR_USE(ary, ptr,

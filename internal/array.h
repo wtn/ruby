@@ -140,4 +140,13 @@ RARRAY_AREF(VALUE ary, rb_len_t i)
     return RARRAY_CONST_PTR(ary)[i];
 }
 
+enum { RB_SORT_STR_STACK_N = 128 };
+
+struct rb_sort_str_item {
+    const char *ptr;
+    size_t len;
+    VALUE val;
+};
+void rb_sort_str_items(struct rb_sort_str_item *items, size_t n);
+
 #endif /* INTERNAL_ARRAY_H */
