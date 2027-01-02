@@ -6647,6 +6647,293 @@ rb_ary_min(int argc, VALUE *argv, VALUE ary)
     return result;
 }
 
+static VALUE
+ary_minmax_generic(VALUE ary, rb_len_t i, VALUE vmin)
+{
+    vmin = ary_min_generic(ary, i, vmin);
+    VALUE vmax = rb_ary_max(0, 0, ary);
+    return rb_assoc_new(vmin, vmax);
+}
+
+static VALUE
+ary_minmax_opt_fixnum(VALUE ary, VALUE v0)
+{
+    const rb_len_t n = RARRAY_LEN(ary);
+    const VALUE *ptr = RARRAY_CONST_PTR(ary);
+    RUBY_ASSERT(n >= 2);
+    RUBY_ASSERT(FIXNUM_P(v0));
+
+    VALUE v1 = ptr[1];
+    if (UNLIKELY(!FIXNUM_P(v1))) {
+        return ary_minmax_generic(ary, 1, v0);
+    }
+
+    long l0 = (long)v0, l1 = (long)v1;
+    long vmin = l0 < l1 ? l0 : l1;
+    long vmax = l0 < l1 ? l1 : l0;
+
+    rb_len_t i = 2;
+    for (; i + 1 < n; i += 2) {
+        VALUE a = ptr[i], b = ptr[i + 1];
+        if (UNLIKELY(!FIXNUM_P(a & b))) {
+            if (!FIXNUM_P(a)) {
+                return ary_minmax_generic(ary, i, (VALUE)vmin);
+            }
+            if ((long)a < vmin) {
+                vmin = (long)a;
+            }
+            return ary_minmax_generic(ary, i + 1, (VALUE)vmin);
+        }
+
+        long la = (long)a, lb = (long)b;
+        long lo = la < lb ? la : lb;
+        long hi = la < lb ? lb : la;
+        if (lo < vmin) vmin = lo;
+        if (hi > vmax) vmax = hi;
+    }
+
+    if (i < n) {
+        VALUE a = ptr[i];
+        if (UNLIKELY(!FIXNUM_P(a))) {
+            return ary_minmax_generic(ary, i, (VALUE)vmin);
+        }
+        if ((long)a < vmin) {
+            vmin = (long)a;
+        }
+        else if ((long)a > vmax) {
+            vmax = (long)a;
+        }
+    }
+
+    return rb_assoc_new((VALUE)vmin, (VALUE)vmax);
+}
+
+static VALUE
+ary_minmax_opt_float(VALUE ary, VALUE v0)
+{
+    const rb_len_t n = RARRAY_LEN(ary);
+    const VALUE *ptr = RARRAY_CONST_PTR(ary);
+    RUBY_ASSERT(n >= 2);
+    RUBY_ASSERT(RB_FLOAT_TYPE_P(v0));
+
+    VALUE v1 = ptr[1];
+    if (UNLIKELY(!RB_FLOAT_TYPE_P(v1))) {
+        return ary_minmax_generic(ary, 1, v0);
+    }
+
+    double d0 = RFLOAT_VALUE(v0), d1 = RFLOAT_VALUE(v1);
+    VALUE vmin, vmax;
+    double dmin, dmax;
+    if (d0 < d1) {
+        vmin = v0; dmin = d0;
+        vmax = v1; dmax = d1;
+    }
+    else if (d0 > d1) {
+        vmin = v1; dmin = d1;
+        vmax = v0; dmax = d0;
+    }
+    else if (LIKELY(d0 == d1)) {
+        vmin = vmax = v0;
+        dmin = dmax = d0;
+    }
+    else {
+        rb_cmperr_reason(v0, v1, "comparator returned nil");
+    }
+
+    rb_len_t i = 2;
+    for (; i + 1 < n; i += 2) {
+        VALUE a = ptr[i], b = ptr[i + 1];
+        if (UNLIKELY(!RB_FLOAT_TYPE_P(a))) {
+            return ary_minmax_generic(ary, i, vmin);
+        }
+        double da = RFLOAT_VALUE(a);
+        if (UNLIKELY(!RB_FLOAT_TYPE_P(b))) {
+            if (da < dmin) {
+                vmin = a;
+            }
+            else if (UNLIKELY(da != da)) {
+                rb_cmperr_reason(vmin, a, "comparator returned nil");
+            }
+            return ary_minmax_generic(ary, i + 1, vmin);
+        }
+
+        double db = RFLOAT_VALUE(b);
+        if (da < db) {
+            if (da < dmin) { vmin = a; dmin = da; }
+            if (db > dmax) { vmax = b; dmax = db; }
+        }
+        else if (da > db) {
+            if (db < dmin) { vmin = b; dmin = db; }
+            if (da > dmax) { vmax = a; dmax = da; }
+        }
+        else if (LIKELY(da == db)) {
+            if (da < dmin) { vmin = a; dmin = da; }
+            else if (da > dmax) { vmax = a; dmax = da; }
+        }
+        else {
+            rb_cmperr_reason(vmin, isnan(da) ? a : b, "comparator returned nil");
+        }
+    }
+
+    if (i < n) {
+        VALUE a = ptr[i];
+        if (UNLIKELY(!RB_FLOAT_TYPE_P(a))) {
+            return ary_minmax_generic(ary, i, vmin);
+        }
+        double da = RFLOAT_VALUE(a);
+        if (da < dmin) {
+            vmin = a;
+        }
+        else if (da > dmax) {
+            vmax = a;
+        }
+        else if (UNLIKELY(da != da)) {
+            rb_cmperr_reason(vmin, a, "comparator returned nil");
+        }
+    }
+
+    return rb_assoc_new(vmin, vmax);
+}
+
+static VALUE
+ary_minmax_opt_string(VALUE ary, VALUE v0)
+{
+    const rb_len_t n = RARRAY_LEN(ary);
+    const VALUE *ptr = RARRAY_CONST_PTR(ary);
+    RUBY_ASSERT(n >= 2);
+    RUBY_ASSERT(STRING_P(v0));
+
+    VALUE v1 = ptr[1];
+    if (UNLIKELY(!STRING_P(v1))) {
+        return ary_minmax_generic(ary, 1, v0);
+    }
+
+    VALUE vmin, vmax;
+    int c = rb_str_cmp(v0, v1);
+    if (c < 0) {
+        vmin = v0;
+        vmax = v1;
+    }
+    else if (c > 0) {
+        vmin = v1;
+        vmax = v0;
+    }
+    else {
+        vmin = vmax = v0;
+    }
+
+    rb_len_t i = 2;
+    for (; i + 1 < n; i += 2) {
+        VALUE a = ptr[i], b = ptr[i + 1];
+        if (UNLIKELY(!STRING_P(a))) {
+            return ary_minmax_generic(ary, i, vmin);
+        }
+        if (UNLIKELY(!STRING_P(b))) {
+            if (rb_str_cmp(a, vmin) < 0) {
+                vmin = a;
+            }
+            return ary_minmax_generic(ary, i + 1, vmin);
+        }
+
+        if (UNLIKELY(ENCODING_GET(a) != ENCODING_GET(b))) {
+            if (rb_str_cmp(a, vmin) < 0) vmin = a;
+            if (rb_str_cmp(a, vmax) > 0) vmax = a;
+            if (rb_str_cmp(b, vmin) < 0) vmin = b;
+            if (rb_str_cmp(b, vmax) > 0) vmax = b;
+            continue;
+        }
+
+        c = rb_str_cmp(a, b);
+        if (c < 0) {
+            if (rb_str_cmp(a, vmin) < 0) vmin = a;
+            if (rb_str_cmp(b, vmax) > 0) vmax = b;
+        }
+        else if (c > 0) {
+            if (rb_str_cmp(b, vmin) < 0) vmin = b;
+            if (rb_str_cmp(a, vmax) > 0) vmax = a;
+        }
+        else {
+            if (rb_str_cmp(a, vmin) < 0) vmin = a;
+            if (rb_str_cmp(a, vmax) > 0) vmax = a;
+        }
+    }
+
+    if (i < n) {
+        VALUE a = ptr[i];
+        if (UNLIKELY(!STRING_P(a))) {
+            return ary_minmax_generic(ary, i, vmin);
+        }
+        if (rb_str_cmp(a, vmin) < 0) {
+            vmin = a;
+        }
+        if (rb_str_cmp(a, vmax) > 0) {
+            vmax = a;
+        }
+    }
+
+    return rb_assoc_new(vmin, vmax);
+}
+
+static VALUE
+ary_minmax_block(VALUE ary)
+{
+    if (RARRAY_LEN(ary) == 0) {
+        return rb_assoc_new(Qnil, Qnil);
+    }
+    VALUE vmin = RARRAY_AREF(ary, 0);
+    if (RARRAY_LEN(ary) == 1) {
+        return rb_assoc_new(vmin, vmin);
+    }
+
+    VALUE v1 = RARRAY_AREF(ary, 1);
+    VALUE vmax = vmin;
+    int c = rb_cmpint(rb_yield_values(2, vmin, v1), vmin, v1);
+    if (c > 0) {
+        vmin = v1;
+    }
+    else if (c < 0) {
+        vmax = v1;
+    }
+
+    rb_len_t i = 2;
+    while (i < RARRAY_LEN(ary)) {
+        VALUE a = RARRAY_AREF(ary, i++);
+        if (i < RARRAY_LEN(ary)) {
+            VALUE b = RARRAY_AREF(ary, i++);
+            c = rb_cmpint(rb_yield_values(2, a, b), a, b);
+            VALUE lo, hi;
+            if (c < 0) {
+                lo = a;
+                hi = b;
+            }
+            else if (c > 0) {
+                lo = b;
+                hi = a;
+            }
+            else {
+                lo = hi = a;
+            }
+            if (rb_cmpint(rb_yield_values(2, lo, vmin), lo, vmin) < 0) {
+                vmin = lo;
+            }
+            if (rb_cmpint(rb_yield_values(2, hi, vmax), hi, vmax) > 0) {
+                vmax = hi;
+            }
+        }
+        else {
+            if (rb_cmpint(rb_yield_values(2, a, vmin), a, vmin) < 0) {
+                vmin = a;
+            }
+            if (rb_cmpint(rb_yield_values(2, a, vmax), a, vmax) > 0) {
+                vmax = a;
+            }
+            break;
+        }
+    }
+
+    return rb_assoc_new(vmin, vmax);
+}
+
 /*
  *  call-seq:
  *    minmax -> array
@@ -6661,7 +6948,6 @@ rb_ary_min(int argc, VALUE *argv, VALUE ary)
  *    [1, 0, 3, 2].minmax # => [0, 3]
  *
  *  With a block given, the block must return a numeric;
- *  the block is called <tt>self.size - 1</tt> times to compare elements;
  *  returns the elements having the minimum and maximum values per the block:
  *
  *    ['0', '', '000', '00'].minmax {|a, b| a.size <=> b.size }
@@ -6673,9 +6959,32 @@ static VALUE
 rb_ary_minmax(VALUE ary)
 {
     if (rb_block_given_p()) {
+        if (LIKELY(rb_method_basic_definition_p(CLASS_OF(ary), idEach))) {
+            return ary_minmax_block(ary);
+        }
         return rb_call_super(0, NULL);
     }
-    return rb_assoc_new(rb_ary_min(0, 0, ary), rb_ary_max(0, 0, ary));
+
+    const rb_len_t n = RARRAY_LEN(ary);
+    if (n == 0) {
+        return rb_assoc_new(Qnil, Qnil);
+    }
+    VALUE v0 = RARRAY_AREF(ary, 0);
+    if (n == 1) {
+        return rb_assoc_new(v0, v0);
+    }
+    if (FIXNUM_P(v0) && CMP_OPTIMIZABLE(INTEGER)) {
+        return ary_minmax_opt_fixnum(ary, v0);
+    }
+    else if (STRING_P(v0) && CMP_OPTIMIZABLE(STRING)) {
+        return ary_minmax_opt_string(ary, v0);
+    }
+    else if (RB_FLOAT_TYPE_P(v0) && CMP_OPTIMIZABLE(FLOAT)) {
+        return ary_minmax_opt_float(ary, v0);
+    }
+    else {
+        return ary_minmax_generic(ary, 1, v0);
+    }
 }
 
 static int
