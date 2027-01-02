@@ -1,0 +1,24 @@
+prelude: |
+  rng = Random.new(42)
+  int10 = Array.new(10) { rng.rand(10_000) }
+  int1000 = Array.new(1000) { rng.rand(1_000_000) }
+  int100000 = Array.new(100_000) { rng.rand(1_000_000) }
+  flt10 = Array.new(10) { rng.rand }
+  flt1000 = Array.new(1000) { rng.rand }
+  flt100000 = Array.new(100_000) { rng.rand }
+  str10 = Array.new(10) { "%016x" % rng.rand(1 << 64) }
+  str1000 = Array.new(1000) { "%016x" % rng.rand(1 << 64) }
+  str100000 = Array.new(100_000) { "%016x" % rng.rand(1 << 64) }
+
+benchmark:
+  int10.minmax: int10.minmax
+  int1000.minmax: int1000.minmax
+  int100000.minmax: int100000.minmax
+  flt10.minmax: flt10.minmax
+  flt1000.minmax: flt1000.minmax
+  flt100000.minmax: flt100000.minmax
+  str10.minmax: str10.minmax
+  str1000.minmax: str1000.minmax
+  str100000.minmax: str100000.minmax
+  int10.minmax_block: int10.minmax { |a, b| a <=> b }
+  int1000.minmax_block: int1000.minmax { |a, b| a <=> b }

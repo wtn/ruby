@@ -2349,23 +2349,168 @@ class TestArray < Test::Unit::TestCase
   end
 
   def test_minmax
-    assert_equal([3, 3], [3].minmax)
-    assert_equal([1, 3], [1, 2, 3, 1, 2].minmax)
-    assert_equal([3, 1], [1, 2, 3, 1, 2].minmax {|a,b| b <=> a })
-    cond = ->((a, ia), (b, ib)) { (b <=> a).nonzero? or ia <=> ib }
-    assert_equal([[3, 2], [1, 3]], [1, 2, 3, 1, 2].each_with_index.minmax(&cond))
-    ary = %w(albatross dog horse)
-    assert_equal(["albatross", "horse"], ary.minmax)
-    assert_equal(["dog", "albatross"], ary.minmax {|a,b| a.length <=> b.length })
-    assert_equal([1, 3], [3,2,1].minmax)
+    assert_equal([nil, nil], @cls[].minmax)
+    assert_equal([3, 3], @cls[3].minmax)
+    assert_equal([1, 3], @cls[1, 2, 3, 1, 2].minmax)
+    assert_equal([1, 3], @cls[3, 2, 1].minmax)
+    assert_equal([1, 4], @cls[3, 4, 1, 2].minmax)
+    assert_equal([1, 4], @cls[1, 2, 4, 3].minmax)
+    assert_equal([1, 9], @cls[5, 1, 9].minmax)
+    assert_equal([1, 9], @cls[5, 9, 1].minmax)
+
+    assert_separately([], <<~'RUBY')
+      class Integer
+        alias orig_cmp <=>
+        remove_method :<=>
+        def <=>(other) = other.orig_cmp(self)
+      end
+      assert_equal([4, 1], [2, 4, 1, 3].minmax)
+    RUBY
+  end
+
+  def test_minmax_float
+    assert_equal([1.0, 2.0], @cls[2.0, 1.0].minmax)
+    assert_equal([-2.5, 4.5], @cls[1.5, 4.5, -2.5, 0.0].minmax)
+    assert_equal([-2.5, 4.5], @cls[1.5, 4.5, -2.5, 0.0, 3.0].minmax)
+    assert_equal([0.5, 2.0], @cls[1.0, 2.0, 0.5, 0.5].minmax)
+    assert_equal([1.0, 3.0], @cls[1.0, 2.0, 3.0, 3.0].minmax)
+    assert_equal([0.5, 2.0], @cls[1.0, 2.0, 0.5].minmax)
+    assert_equal([1.0, 3.0], @cls[1.0, 2.0, 3.0].minmax)
+
+    z_pos, z_neg = 0.0, -0.0
+    res = @cls[z_pos, z_neg].minmax
+    assert_same(z_pos, res[0])
+    assert_same(z_pos, res[1])
+    res = @cls[z_neg, z_pos].minmax
+    assert_same(z_neg, res[0])
+    assert_same(z_neg, res[1])
+
+    nan = Float::NAN
+    pair = @cls[nan].minmax
+    assert_predicate(pair[0], :nan?)
+    assert_predicate(pair[1], :nan?)
+    assert_raise(ArgumentError) { @cls[nan, 1.0].minmax }
+    assert_raise(ArgumentError) { @cls[1.0, nan].minmax }
+    assert_raise(ArgumentError) { @cls[1.0, 2.0, nan].minmax }
+    assert_raise(ArgumentError) { @cls[1.0, 2.0, nan, 3.0].minmax }
+    assert_raise(ArgumentError) { @cls[1.0, 2.0, 3.0, nan].minmax }
+    assert_raise(ArgumentError) { @cls[1.0, 2.0, nan, 3].minmax }
+    assert_raise(ArgumentError) { @cls[1, nan].minmax }
+    assert_raise(ArgumentError) { @cls[nan, 1].minmax }
+  end
+
+  def test_minmax_string
+    assert_equal(["albatross", "horse"], @cls["albatross", "dog", "horse"].minmax)
+    assert_equal(["a", "b"], @cls["b", "a"].minmax)
+    assert_equal(["a", "z"], @cls["m", "n", "a", "z"].minmax)
+    assert_equal(["a", "z"], @cls["m", "n", "z", "a"].minmax)
+    assert_equal(["a", "n"], @cls["m", "n", "a", "a"].minmax)
+    assert_equal(["m", "z"], @cls["m", "n", "z", "z"].minmax)
+    assert_equal(["a", "n"], @cls["m", "n", "a"].minmax)
+    assert_equal(["m", "z"], @cls["m", "n", "z"].minmax)
+
+    s_min1, s_min2 = +"a", +"a"
+    s_max1, s_max2 = +"z", +"z"
+    res = @cls[+"m", s_max1, s_min1, s_max2, s_min2].minmax
+    assert_same(s_min1, res[0])
+    assert_same(s_max1, res[1])
+    res = @cls[s_max1, s_max2, s_min1, s_min2].minmax
+    assert_same(s_min1, res[0])
+    assert_same(s_max1, res[1])
+
+    utf8 = "ab"
+    euc = "ab".dup.force_encoding("EUC-JP")
+    utf16 = "ab".dup.force_encoding("UTF-16LE")
+    mixed_enc = @cls[euc, "zz", utf8, utf16]
+    assert_same(mixed_enc.min, mixed_enc.minmax[0])
+    assert_same(mixed_enc.max, mixed_enc.minmax[1])
+  end
+
+  def test_minmax_mixed
+    assert_equal([1, 2.5], @cls[1, 2.5].minmax)
+    assert_equal([0.5, 3], @cls[2, 3, 0.5, 1].minmax)
+    assert_equal([1, 6], @cls[5, 6, 1, 2.5].minmax)
+    assert_equal([0.5, 4], @cls[2, 3, 4, 0.5].minmax)
+    assert_equal([0.5, 4], @cls[2, 3, 4, 1, 0.5].minmax)
+
+    assert_equal([1.0, 2], @cls[1.0, 2].minmax)
+    assert_equal([-1, 4.0], @cls[2.0, 4.0, -1, 3.0].minmax)
+    assert_equal([1.0, 3.0], @cls[2.0, 3.0, 1.0, 2].minmax)
+    assert_equal([2.0, 4.0], @cls[2.0, 3.0, 4.0, 2].minmax)
+    assert_equal([-1, 4.0], @cls[2.0, 4.0, 3.0, -1].minmax)
+    assert_equal([-1, 4.0], @cls[2.0, 4.0, 3.0, 1.0, -1].minmax)
+
+    mid = Object.new
+    def mid.<=>(other) = "m" <=> other
+    assert_equal(["a", mid], @cls["a", mid].minmax)
+    assert_equal(["a", "z"], @cls["a", "z", mid, "b"].minmax)
+    assert_equal(["a", mid], @cls["b", "c", "a", mid].minmax)
+    assert_equal(["b", "z"], @cls["b", "c", "z", mid].minmax)
+    assert_equal(["a", "z"], @cls["a", "z", mid].minmax)
+
+    special = +"b"
+    def special.<=>(other) = other <=> "b"
+    assert_equal(["a", "c"], @cls["a", "c", special].minmax)
+    assert_equal([special, "a"], @cls[special, "a"].minmax)
+
+    sets = @cls[Set[], Set[1, 2], Set[1], Set[2]]
+    assert_equal([Set[], Set[1, 2]], sets.minmax)
 
     class << (obj = Object.new)
       def <=>(x) 1 <=> x end
       def coerce(x) [x, 1] end
     end
-    ary = [obj, 1.0].minmax
+    ary = @cls[obj, 1.0].minmax
     assert_same(obj, ary[0])
     assert_equal(obj, ary[1])
+
+    marker = Object.new
+    mut_ary = @cls[1, 2, marker]
+    marker.define_singleton_method(:coerce) do |n|
+      mut_ary[1] = 100
+      [n, 1]
+    end
+    assert_equal([1, 100], mut_ary.minmax)
+  end
+
+  def test_minmax_block
+    assert_equal([nil, nil], @cls[].minmax { raise "unreachable" })
+    assert_equal([3, 3], @cls[3].minmax { raise "unreachable" })
+    assert_equal([3, 1], @cls[1, 2, 3, 1, 2].minmax {|a, b| b <=> a })
+    assert_equal([1, 4], @cls[2, 3, 4, 1].minmax {|a, b| a <=> b })
+    assert_equal([2, 4], @cls[2, 3, 4, 4].minmax {|a, b| a <=> b })
+    assert_equal([1, 3], @cls[2, 3, 1].minmax {|a, b| a <=> b })
+    assert_equal([2, 5], @cls[2, 3, 5].minmax {|a, b| a <=> b })
+    assert_equal(["dog", "albatross"], @cls["albatross", "dog", "horse"].minmax {|a, b| a.length <=> b.length })
+
+    cond = ->((a, ia), (b, ib)) { (b <=> a).nonzero? or ia <=> ib }
+    assert_equal([[3, 2], [1, 3]], [1, 2, 3, 1, 2].each_with_index.minmax(&cond))
+    assert_equal([[3, 2], [1, 3]], @cls[*[1, 2, 3, 1, 2].each_with_index].minmax(&cond))
+
+    custom_each = @cls[3, 1, 2]
+    def custom_each.each
+      yield 8
+      yield 9
+    end
+    assert_equal([8, 9], custom_each.minmax(&:<=>))
+
+    sub_cls = Class.new(Array) do
+      def each
+        yield 8
+        yield 9
+      end
+    end
+    assert_equal([8, 9], sub_cls.new([3, 1, 2]).minmax(&:<=>))
+
+    mut = @cls[10, 20, 30, 40]
+    assert_equal([10, 20], mut.minmax { |a, b| mut.clear; a <=> b })
+
+    grow = @cls[1, 2, 3]
+    res = grow.minmax do |x, y|
+      grow.push(0, -1) if grow.length == 3 && x == 3 && y == 1
+      x <=> y
+    end
+    assert_equal([1, 3], res)
   end
 
   def test_uniq
